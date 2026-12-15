@@ -1,0 +1,105 @@
+name: Gate heavy CI job
+
+# Reusable building block for the "don't burn Actions minutes on a slow job
+# that doesn't need to run yet" pattern -- extracted 2026-12-15 after a CFO
+# spend audit (narwhalpod's e2e Playwright job, with no path or draft gating,
+# was ~89% of the account's December GitHub Actions bill). Proven live on
+# narwhalpod PR #446 and nail-inspo PR #105 before being pulled out here so
+# future repos reference one tested implementation instead of re-deriving it.
+#
+# This repo is PUBLIC on purpose: an earlier attempt to host this in the
+# private c-suite-framework repo (with its Settings > Actions > General >
+# Access opened to "repositories owned by this user") failed at workflow
+# startup for an undiagnosed reason -- GitHub gives no detail via the REST
+# or GraphQL API for that failure mode, and only renders it in the web UI,
+# which chromeboost is hard-blocked from (commitment to GitHub Support,
+# 2026-05-14). A public reusable workflow has no access-grant step at all,
+# so it sidesteps that failure mode entirely. Nothing in this repo is
+# secret: just gating YAML, no app logic, no credentials.
+#
+# A caller job uses this like:
+#
+#   jobs:
+#     changes:
+#       uses: dohertykariann-code/ci-templates/.github/workflows/gate-heavy-job.yml@main
+#       with:
+#         filters: |
+#           code:
+#             - '**'
+#             - '!**/*.md'
+#             - '!docs/**'
+#     heavy-job:
+#       needs: changes
+#       if: needs.changes.outputs.should_run == 'true'
+#       ...
+#
+# `filters` is passed straight through to dorny/paths-filter -- see
+# https://github.com/dorny/paths-filter for syntax. It must define an output
+# key named exactly `code`. The usual shape: start with '**' (match
+# everything) then negate what should NOT count as a real change for this
+# repo's heavy job (docs, reports, etc.) -- not a narrow feature-path guess,
+# which risks silently under-testing a broad-coverage suite.
+#
+# should_run is 'true' only when: workflow_dispatch (manual, always allowed),
+# or push, or a non-draft pull_request whose diff touches something `filters`
+# matched. Set allow_draft: true to let draft PRs trigger it too (e.g. for a
+# job you want signal on even mid-draft).
+
+on:
+  workflow_call:
+    inputs:
+      filters:
+        description: >
+          Full dorny/paths-filter `filters` YAML content, passed through as-is.
+          Must define an output key named exactly 'code'.
+        required: true
+        type: string
+      allow_draft:
+        description: Set true to let draft PRs trigger the gated job too.
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      should_run:
+        description: "'true' when the gated job should actually run."
+        value: ${{ jobs.gate.outputs.should_run }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    # Shallow checkout (default fetch-depth: 1) means paths-filter has no local
+    # git history to diff against on a pull_request event, so it falls back to
+    # the GitHub API's list-PR-files call -- that needs pull-requests: read,
+    # which most repos' default token scope does not grant. Confirmed live on
+    # narwhalpod PR #446 ("Resource not accessible by integration" before this
+    # permission was added).
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@15192bc058cc28a13dbf6cde61f19e18988b7af6 # v3, third-party action pinned by commit per BL#7
+        id: filter
+        with:
+          filters: ${{ inputs.filters }}
+      - name: Decide whether the gated job should run
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          ALLOW_DRAFT: ${{ inputs.allow_draft }}
+          CODE_CHANGED: ${{ steps.filter.outputs.code }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "push" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ "$IS_DRAFT" = "true" ] && [ "$ALLOW_DRAFT" != "true" ]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_run=$CODE_CHANGED" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
