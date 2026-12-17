@@ -83,6 +83,9 @@ jobs:
       - uses: dorny/paths-filter@15192bc058cc28a13dbf6cde61f19e18988b7af6 # v3, third-party action pinned by commit per BL#7
         id: filter
         with:
+          # Without 'every', a file matches if ANY pattern matches, so '**' wins and
+          # every '!' exclusion is ignored: should_run was always true (found 2026-12-17).
+          predicate-quantifier: every
           filters: ${{ inputs.filters }}
       - name: Decide whether the gated job should run
         id: decide
