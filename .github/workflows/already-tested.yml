@@ -71,7 +71,7 @@ jobs:
             while IFS= read -r name; do
               [ -n "$name" ] || continue
               conclusion=$(gh api --method GET "repos/$REPO/commits/$head/check-runs" -f check_name="$name" -f per_page=100 \
-                --jq '[.check_runs[]] | sort_by(.started_at) | last | .conclusion // "missing"') || return 1
+                --jq '[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.started_at) | last | .conclusion // "missing"') || return 1
               [ "$conclusion" = "success" ] || { echo "check '$name' on PR head: $conclusion"; return 1; }
             done <<< "$REQUIRED_CHECKS"
             echo "identical to PR head $head, which passed"

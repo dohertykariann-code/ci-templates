@@ -34,19 +34,20 @@ t() { # name expected ; env set by caller
   if [ "$got" = "should_run=$2" ]; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1: got '$got'"; cat "$work/log"; fi
 }
 base() { export PULLS='[{"merged_at":"x","merge_commit_sha":"MAIN1","head":{"sha":"HEAD1"}}]' HEAD_TREE=T1 MAIN_TREE=T1 REQUIRED_CHECKS=test FAKE_FAIL=""
-  export CHECKS='[{"name":"test","started_at":"1","conclusion":"success"},{"name":"guard","started_at":"1","conclusion":"success"}]'; }
+  export CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":"success"},{"name":"guard","app":{"slug":"github-actions"},"started_at":"1","conclusion":"success"}]'; }
 base; t "identical tree, check passed -> skip" false
 base; REQUIRED_CHECKS=$'test\nguard\n'; t "two checks both passed -> skip" false
 base; MAIN_TREE=T2; t "merged code differs -> run" true
 base; PULLS='[]'; t "direct push -> run" true
 base; PULLS='[{"merged_at":null,"merge_commit_sha":"MAIN1","head":{"sha":"HEAD1"}}]'; t "PR not merged -> run" true
 base; PULLS='[{"merged_at":"x","merge_commit_sha":"OTHER","head":{"sha":"HEAD1"}}]'; t "commit only contained in a PR -> run" true
-base; CHECKS='[{"name":"test","started_at":"1","conclusion":"failure"}]'; t "check failed -> run" true
-base; CHECKS='[{"name":"test","started_at":"1","conclusion":"success"},{"name":"test","started_at":"2","conclusion":"failure"}]'; t "latest attempt failed -> run" true
-base; CHECKS='[{"name":"test","started_at":"1","conclusion":"skipped"}]'; t "check skipped -> run" true
-base; CHECKS='[{"name":"test","started_at":"1","conclusion":null}]'; t "check unfinished -> run" true
+base; CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":"failure"},{"name":"test","app":{"slug":"other-app"},"started_at":"2","conclusion":"success"}]'; t "later success from another app ignored -> run" true
+base; CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":"failure"}]'; t "check failed -> run" true
+base; CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":"success"},{"name":"test","app":{"slug":"github-actions"},"started_at":"2","conclusion":"failure"}]'; t "latest attempt failed -> run" true
+base; CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":"skipped"}]'; t "check skipped -> run" true
+base; CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":null}]'; t "check unfinished -> run" true
 base; CHECKS='[]'; t "check never ran -> run" true
-base; REQUIRED_CHECKS=$'test\nguard'; CHECKS='[{"name":"test","started_at":"1","conclusion":"success"}]'; t "second check missing -> run" true
+base; REQUIRED_CHECKS=$'test\nguard'; CHECKS='[{"name":"test","app":{"slug":"github-actions"},"started_at":"1","conclusion":"success"}]'; t "second check missing -> run" true
 base; REQUIRED_CHECKS=" "; t "no checks named -> run" true
 for u in pulls git/commits/HEAD1 git/commits/MAIN1 check-runs; do base; FAKE_FAIL=$u; t "API error on $u -> run" true; done
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]
