@@ -1,0 +1,81 @@
+name: Already tested?
+
+# Stops a repo paying twice to test the same code. Squash-merging a PR whose
+# branch is up to date puts byte-identical files on main, but a `push: main`
+# trigger runs the whole suite again. Measured 2026-12-17 across 8 repos:
+# 235 of 255 merged PRs (92%) were identical to the head that had just passed.
+#
+# should_run is 'false' ONLY when all of these hold:
+#   1. the pushed commit is the merge commit of a merged PR,
+#   2. its git tree is identical to that PR's head tree,
+#   3. every check named in `required_checks` succeeded on that head.
+# Anything else (direct push, PR merged behind main, failed check, API error)
+# means should_run is 'true' and the suite runs. It fails toward testing.
+#
+# Caller:
+#
+#   jobs:
+#     tested:
+#       if: github.event_name == 'push'
+#       permissions: { contents: read, pull-requests: read, checks: read }
+#       uses: dohertykariann-code/ci-templates/.github/workflows/already-tested.yml@<sha>
+#       with:
+#         required_checks: checks
+#     checks:
+#       needs: tested
+#       # !cancelled() so this still runs on a PR, where `tested` is skipped.
+#       if: ${{ !cancelled() && needs.tested.outputs.should_run != 'false' }}
+
+on:
+  workflow_call:
+    inputs:
+      required_checks:
+        description: Check names that must have passed on the PR head, one per line.
+        required: true
+        type: string
+    outputs:
+      should_run:
+        description: "'false' only when this exact tree already passed on its PR."
+        value: ${{ jobs.compare.outputs.should_run }}
+
+jobs:
+  compare:
+    # 1-core runner: $0.002/min against $0.006 for ubuntu-latest.
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      should_run: ${{ steps.compare.outputs.should_run }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REQUIRED_CHECKS: ${{ inputs.required_checks }}
+        # Kept inline: a reusable workflow cannot see this repo's other files.
+        # tests/already-tested.test.sh extracts and runs this exact block.
+        run: |
+          decide() {
+            local head head_tree main_tree name conclusion
+            head=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+              --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$SHA\")][0].head.sha // empty") || return 1
+            [ -n "$head" ] || { echo "not a PR merge commit"; return 1; }
+            head_tree=$(gh api "repos/$REPO/git/commits/$head" --jq .tree.sha) || return 1
+            main_tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha) || return 1
+            [ -n "$head_tree" ] && [ "$head_tree" = "$main_tree" ] || { echo "merged code differs from PR head $head"; return 1; }
+            [ -n "${REQUIRED_CHECKS//[[:space:]]/}" ] || { echo "no required checks named"; return 1; }
+            while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              conclusion=$(gh api --method GET "repos/$REPO/commits/$head/check-runs" -f check_name="$name" -f per_page=100 \
+                --jq '[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.started_at) | last | .conclusion // "missing"') || return 1
+              [ "$conclusion" = "success" ] || { echo "check '$name' on PR head: $conclusion"; return 1; }
+            done <<< "$REQUIRED_CHECKS"
+            echo "identical to PR head $head, which passed"
+          }
+          if decide; then run=false; else run=true; fi
+          echo "should_run=$run"
+          echo "should_run=$run" >> "$GITHUB_OUTPUT"
